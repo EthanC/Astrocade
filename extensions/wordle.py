@@ -25,6 +25,7 @@ from arc import (
     StrParams,
     UserParams,
 )
+from clyde.markdown import Markdown
 from clyde.timestamp import Timestamp
 from hikari import (
     Activity,
@@ -280,7 +281,7 @@ async def command_wordle_import(
     if database:
         if database.size > MAX_IMPORT_DATABASE_BYTES:
             raise InvalidDatabaseError(
-                f"`{database.filename}` is too large ({database.size:,} bytes)."
+                f"{Markdown.inline_code(database.filename)} is too large ({database.size:,} bytes)."
             )
 
         summary: WordleImportSummary = await WordleOps.import_database(
@@ -289,27 +290,29 @@ async def command_wordle_import(
         skipped: str = ""
 
         if summary.duplicates or summary.conflicts:
-            skipped = f"\n-# Skipped **{summary.duplicates:,}** duplicate and **{summary.conflicts:,}** conflicting record(s), keeping existing data."
+            skipped = "\n" + Markdown.subtext(
+                f"Skipped {Markdown.bold(f'{summary.duplicates:,}')} duplicate and {Markdown.bold(f'{summary.conflicts:,}')} conflicting record(s), keeping existing data."
+            )
 
         if not summary.added:
             await ctx.respond(
                 component=Templates.generic(
                     TemplateType.INFO,
-                    f"No new Wordle data found in `{database.filename}`.{skipped}",
+                    f"No new Wordle data found in {Markdown.inline_code(database.filename)}.{skipped}",
                 )
             )
 
             return
 
-        added: str = f"**{summary.puzzles:,}** puzzles"
-        added += f", **{summary.results:,}** results"
-        added += f", **{summary.players:,}** players"
-        added += f", and **{summary.streaks:,}** streaks"
+        added: str = f"{Markdown.bold(f'{summary.puzzles:,}')} puzzles"
+        added += f", {Markdown.bold(f'{summary.results:,}')} results"
+        added += f", {Markdown.bold(f'{summary.players:,}')} players"
+        added += f", and {Markdown.bold(f'{summary.streaks:,}')} streaks"
 
         await ctx.respond(
             component=Templates.generic(
                 TemplateType.SUCCESS,
-                f"Merged Wordle data from `{database.filename}`: {added} added.{skipped}",
+                f"Merged Wordle data from {Markdown.inline_code(database.filename)}: {added} added.{skipped}",
             )
         )
 
@@ -562,16 +565,19 @@ async def command_wordle_help(ctx: GatewayContext) -> None:
     season: Season = Season.current()
     remaining: int = season.days_remaining()
 
-    stats: str = f"-# Tracking **{players:,}** players over **{puzzles:,}** puzzles with **{completions:,}** completions."
-    stats += f"\n-# **{season.label}** runs {season.dates} · **{remaining:,}** day{'' if remaining == 1 else 's'} remaining.\n"
+    stats: str = Markdown.subtext(
+        f"Tracking {Markdown.bold(f'{players:,}')} players over {Markdown.bold(f'{puzzles:,}')} puzzles with {Markdown.bold(f'{completions:,}')} completions."
+        f"\n{Markdown.bold(season.label)} runs {season.dates} · {Markdown.bold(f'{remaining:,}')} day{'' if remaining == 1 else 's'} remaining."
+    )
+    stats += "\n"
 
-    rules: str = f"1 Attempt: **{WordlePoints.ATTEMPTS_1:,}** points"
-    rules += f"\n2 Attempts: **{WordlePoints.ATTEMPTS_2:,}** points"
-    rules += f"\n3 Attempts: **{WordlePoints.ATTEMPTS_3:,}** points"
-    rules += f"\n4 Attempts: **{WordlePoints.ATTEMPTS_4:,}** points"
-    rules += f"\n5 Attempts: **{WordlePoints.ATTEMPTS_5:,}** points"
-    rules += f"\n6 Attempts: **{WordlePoints.ATTEMPTS_6:,}** points"
-    rules += f"\nFail: **{WordlePoints.FAIL:,}** points"
+    rules: str = f"1 Attempt: {Markdown.bold(f'{WordlePoints.ATTEMPTS_1:,}')} points"
+    rules += f"\n2 Attempts: {Markdown.bold(f'{WordlePoints.ATTEMPTS_2:,}')} points"
+    rules += f"\n3 Attempts: {Markdown.bold(f'{WordlePoints.ATTEMPTS_3:,}')} points"
+    rules += f"\n4 Attempts: {Markdown.bold(f'{WordlePoints.ATTEMPTS_4:,}')} points"
+    rules += f"\n5 Attempts: {Markdown.bold(f'{WordlePoints.ATTEMPTS_5:,}')} points"
+    rules += f"\n6 Attempts: {Markdown.bold(f'{WordlePoints.ATTEMPTS_6:,}')} points"
+    rules += f"\nFail: {Markdown.bold(f'{WordlePoints.FAIL:,}')} points"
 
     await ctx.respond(
         components=[
@@ -581,11 +587,13 @@ async def command_wordle_help(ctx: GatewayContext) -> None:
                         items=[MediaGalleryItemBuilder(media=ASTROCADE_LOGO)]
                     ),
                     SeparatorComponentBuilder(spacing=SpacingType.LARGE, divider=True),
-                    TextDisplayComponentBuilder(content="## Wordle"),
+                    TextDisplayComponentBuilder(content=Markdown.header_2("Wordle")),
                     TextDisplayComponentBuilder(content=stats),
                     TextDisplayComponentBuilder(content=rules),
                     TextDisplayComponentBuilder(
-                        content="-# Made with :green_heart: by <@132693143173857281>"
+                        content=Markdown.subtext(
+                            f"Made with :green_heart: by {Markdown.user_mention(132693143173857281)}"
+                        )
                     ),
                 ]
             ),
@@ -622,7 +630,7 @@ async def command_wordle_puzzle(
         await ctx.respond(
             component=Templates.generic(
                 TemplateType.INFO,
-                f"Wordle Puzzle `{id}` does not yet exist. Try again later.",
+                f"Wordle Puzzle {Markdown.inline_code(str(id))} does not yet exist. Try again later.",
             )
         )
 
@@ -631,31 +639,50 @@ async def command_wordle_puzzle(
     definition: str | None = await WordleOps.get_definition(puzzle.solution)
     total_players: int = await Database.count_players(ctx.client)
 
-    details: str = f"## Wordle Puzzle `{puzzle.id}`"
-    details += f"\n-# {Timestamp.long_date(noon(puzzle.day))}"
-    details += f"\n### Solution: ||`{puzzle.solution}`||"
+    solution: str = Markdown.spoiler(Markdown.inline_code(puzzle.solution))
+    completions: int = len(puzzle.results)
+
+    details: list[str] = [
+        Markdown.header_2(f"Wordle Puzzle {Markdown.inline_code(str(puzzle.id))}"),
+        Markdown.subtext(Timestamp.long_date(noon(puzzle.day))),
+        Markdown.header_3(f"Solution: {solution}"),
+    ]
 
     if definition:
-        details += f"\n> ||{definition}||"
+        details.append(
+            Markdown.block_quote(Markdown.spoiler(definition), multi_line=False)
+        )
 
-    details += f"\n* Completions: **{len(puzzle.results):,}** ({percentage(len(puzzle.results), total_players):,}%)"
-    details += f"\n* Fails: **{puzzle.fails:,}** ({percentage(puzzle.fails, total_players):,}%)"
-    details += (
-        f"\n* Aces: **{puzzle.aces:,}** ({percentage(puzzle.aces, total_players):,}%)"
+    details.append(
+        Markdown.bulleted_list(
+            [
+                f"Completions: {Markdown.bold(f'{completions:,}')} ({percentage(completions, total_players):,}%)",
+                f"Fails: {Markdown.bold(f'{puzzle.fails:,}')} ({percentage(puzzle.fails, total_players):,}%)",
+                f"Aces: {Markdown.bold(f'{puzzle.aces:,}')} ({percentage(puzzle.aces, total_players):,}%)",
+                f"Average Attempts: {Markdown.bold(f'{puzzle.average_attempts:,}')}",
+            ]
+        )
     )
-    details += f"\n* Average Attempts: **{puzzle.average_attempts:,}**"
-    details += "\n### Attempts Recap"
+    details.append(Markdown.header_3("Attempts Recap"))
 
     recap: dict[int, list[str]] = {1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: []}
 
     for result in puzzle.results:
-        recap[result.attempts].append(f"<@{result.player_id}>")
+        recap[result.attempts].append(Markdown.user_mention(result.player_id))
 
-    for tier in recap:
-        details += f"\n*{' :crown: ' if tier == 1 else ' '}**{'X' if tier == 7 else tier}**/6: {', '.join(recap[tier]) if recap[tier] else '--'}"
+    details.append(
+        Markdown.bulleted_list(
+            [
+                f"{':crown: ' if tier == 1 else ''}{Markdown.bold('X' if tier == 7 else str(tier))}/6: {', '.join(mentions) or '--'}"
+                for tier, mentions in recap.items()
+            ]
+        )
+    )
 
     await ctx.respond(
-        component=Templates.generic_thumb(TemplateType.SUCCESS, details, WORDLE_ICON)
+        component=Templates.generic_thumb(
+            TemplateType.SUCCESS, "\n".join(details), WORDLE_ICON
+        )
     )
 
 
@@ -847,7 +874,7 @@ async def error_handler(ctx: GatewayContext, error: Exception) -> None:
         await ctx.respond(
             component=Templates.generic(
                 TemplateType.ERROR,
-                f"Unknown season `{error}`. Choose a season from the list.",
+                f"Unknown season {Markdown.inline_code(str(error))}. Choose a season from the list.",
             )
         )
 
@@ -1576,7 +1603,7 @@ class WordleOps:
         if not player:
             return Templates.generic(
                 TemplateType.INFO,
-                f"No {season_label(season)} Wordle statistics found for <@{player_id}>.",
+                f"No {season_label(season)} Wordle statistics found for {Markdown.user_mention(player_id)}.",
             )
 
         total_puzzles: int = await WordleOps.count_puzzles(client, season)
@@ -1584,15 +1611,25 @@ class WordleOps:
         fails: int = player.fails
         aces: int = player.aces
 
-        stats: str = f"## Wordle Statistics for <@{player.player_id}>"
-        stats += f"\n-# {season_caption(season)}"
-        stats += f"\n* Points: **{player.points:,}** ({player.points_gross:,} gross)"
-        stats += f"\n* Average: **{player.average_attempts:,}**"
-        stats += f"\n* Completions: **{completions:,}** of {total_puzzles:,} ({percentage(completions, total_puzzles):,}%)"
-        stats += f"\n* Fails: **{fails:,}** of {total_puzzles:,} ({percentage(fails, total_puzzles):,}%) | {WordlePoints.FAIL * fails:,} points"
-        stats += f"\n* Aces: **{aces:,}** of {total_puzzles:,} ({percentage(aces, total_puzzles):,}%) | {WordlePoints.ATTEMPTS_1 * aces:,} points"
+        stats: list[str] = [
+            Markdown.header_2(
+                f"Wordle Statistics for {Markdown.user_mention(player.player_id)}"
+            ),
+            Markdown.subtext(season_caption(season)),
+            Markdown.bulleted_list(
+                [
+                    f"Points: {Markdown.bold(f'{player.points:,}')} ({player.points_gross:,} gross)",
+                    f"Average: {Markdown.bold(f'{player.average_attempts:,}')}",
+                    f"Completions: {Markdown.bold(f'{completions:,}')} of {total_puzzles:,} ({percentage(completions, total_puzzles):,}%)",
+                    f"Fails: {Markdown.bold(f'{fails:,}')} of {total_puzzles:,} ({percentage(fails, total_puzzles):,}%) | {WordlePoints.FAIL * fails:,} points",
+                    f"Aces: {Markdown.bold(f'{aces:,}')} of {total_puzzles:,} ({percentage(aces, total_puzzles):,}%) | {WordlePoints.ATTEMPTS_1 * aces:,} points",
+                ]
+            ),
+        ]
 
-        return Templates.generic_thumb(TemplateType.SUCCESS, stats, WORDLE_ICON)
+        return Templates.generic_thumb(
+            TemplateType.SUCCESS, "\n".join(stats), WORDLE_ICON
+        )
 
     @staticmethod
     async def get_history_message(
@@ -1621,11 +1658,13 @@ class WordleOps:
         if not results:
             return Templates.generic(
                 TemplateType.INFO,
-                f"Player <@{player_id}> has no {season_label(season)} Wordle history.",
+                f"Player {Markdown.user_mention(player_id)} has no {season_label(season)} Wordle history.",
             )
 
-        history: str = f"## Wordle History for <@{player_id}>"
-        history += f"\n-# {season_caption(season)}"
+        history: str = Markdown.header_2(
+            f"Wordle History for {Markdown.user_mention(player_id)}"
+        )
+        history += f"\n{Markdown.subtext(season_caption(season))}"
         entries: list[str] = []
 
         for result in results:
@@ -1644,20 +1683,23 @@ class WordleOps:
 
             puzzle_id: int = result.puzzle_id
             day: str = Timestamp.short_date(noon(result.puzzle_day))
-            solution: str = result.puzzle_solution
+            solution: str = Markdown.spoiler(
+                Markdown.bold(Markdown.inline_code(result.puzzle_solution))
+            )
             score: str = "X" if attempts == 7 else f"{attempts:,}"
             points: int = await WordleOps.get_points(attempts)
 
             entries.append(
-                f"\n* {day} `{puzzle_id}` ||**`{solution}`**||: **{score}**/6 ({points:,} points)"
+                f"{day} {Markdown.inline_code(str(puzzle_id))} {solution}: {Markdown.bold(score)}/6 ({points:,} points)"
             )
 
             if limit and len(entries) >= limit:
                 break
 
-        for index, entry in enumerate(entries):
+        for index, item in enumerate(entries):
+            entry: str = f"\n{Markdown.bulleted_list([item])}"
             remaining: int = len(entries) - index
-            more: str = f"\n-# ...and **{remaining:,}** more."
+            more: str = f"\n{Markdown.subtext(f'...and {Markdown.bold(f"{remaining:,}")} more.')}"
 
             # Leave room for the remainder line in case the next entry doesn't fit
             if len(history) + len(entry) + len(more) > MAX_MESSAGE_TEXT:
@@ -1683,7 +1725,7 @@ class WordleOps:
         if not missing:
             return Templates.generic(
                 TemplateType.INFO,
-                f"Player <@{player_id}> is not missing any {label} Wordle puzzle completions."
+                f"Player {Markdown.user_mention(player_id)} is not missing any {label} Wordle puzzle completions."
                 if total
                 else f"There are no {label} Wordle puzzles to be missing completion yet.",
             )
@@ -1692,19 +1734,30 @@ class WordleOps:
             client, player_id, limit, season
         )
 
-        result: str = f"## Missing Wordle Puzzle Completions"
-        result += f"\n-# {season_caption(season)}"
-        result += f"\n-# <@{player_id}> is missing **{missing:,}** of {total:,} completions ({percentage(missing, total):,}%)."
-
-        for puzzle in puzzles:
-            result += f"\n* `{puzzle.id}` ||**`{puzzle.solution}`**||"
+        result: list[str] = [
+            Markdown.header_2("Missing Wordle Puzzle Completions"),
+            Markdown.subtext(season_caption(season)),
+            Markdown.subtext(
+                f"{Markdown.user_mention(player_id)} is missing {Markdown.bold(f'{missing:,}')} of {total:,} completions ({percentage(missing, total):,}%)."
+            ),
+            Markdown.bulleted_list(
+                [
+                    f"{Markdown.inline_code(str(puzzle.id))} {Markdown.spoiler(Markdown.bold(Markdown.inline_code(puzzle.solution)))}"
+                    for puzzle in puzzles
+                ]
+            ),
+        ]
 
         remaining: int = missing - len(puzzles)
 
         if remaining:
-            result += f"\n-# ...and **{remaining:,}** more."
+            result.append(
+                Markdown.subtext(f"...and {Markdown.bold(f'{remaining:,}')} more.")
+            )
 
-        return Templates.generic_thumb(TemplateType.SUCCESS, result, WORDLE_ICON)
+        return Templates.generic_thumb(
+            TemplateType.SUCCESS, "\n".join(result), WORDLE_ICON
+        )
 
     @staticmethod
     async def get_leaderboard_message(
@@ -1735,7 +1788,7 @@ class WordleOps:
                 )
 
             title, unit, label = "Wordle Seasonal Wins Leaderboard", "wins", category
-            caption = f"All-Time · **{len(seasons):,}** completed season{'' if len(seasons) == 1 else 's'}"
+            caption = f"All-Time · {Markdown.bold(f'{len(seasons):,}')} completed season{'' if len(seasons) == 1 else 's'}"
             players = [
                 (player_id, wins, "")
                 for player_id, wins in await WordleOps.get_leaderboard_wins(
@@ -1767,13 +1820,20 @@ class WordleOps:
                 f"Not enough player data available to populate the {label} leaderboard.",
             )
 
-        board: str = f"## {title}"
-        board += f"\n-# {caption}"
+        board: list[str] = [
+            Markdown.header_2(title),
+            Markdown.subtext(caption),
+            Markdown.numbered_list(
+                [
+                    f"{Markdown.user_mention(player_id)}: {Markdown.bold(f'{value:,}')} {unit}{suffix}"
+                    for player_id, value, suffix in players
+                ]
+            ),
+        ]
 
-        for pos, (player_id, value, suffix) in enumerate(players, start=1):
-            board += f"\n{pos}. <@{player_id}>: **{value:,}** {unit}{suffix}"
-
-        return Templates.generic_thumb(TemplateType.SUCCESS, board, WORDLE_ICON)
+        return Templates.generic_thumb(
+            TemplateType.SUCCESS, "\n".join(board), WORDLE_ICON
+        )
 
     @staticmethod
     async def get_streak_message(
@@ -1792,9 +1852,19 @@ class WordleOps:
         dnf: list[int] = await WordleOps.get_dnf_players(client, puzzle, season)
 
         if dnf:
+            caption: str = f"{Markdown.bold(f'{len(dnf):,}')} player{'' if len(dnf) == 1 else 's'} did not complete puzzle {Markdown.inline_code(str(puzzle.id))} ({Timestamp.short_date(noon(puzzle.day))})."
+            mentions: list[str] = [
+                Markdown.user_mention(player_id) for player_id in dnf
+            ]
+
             container.add_text_display(
-                f"### DNF\n-# **{len(dnf):,}** player{'' if len(dnf) == 1 else 's'} did not complete puzzle `{puzzle.id}` ({Timestamp.short_date(noon(puzzle.day))})."
-                f"\n{'\n'.join(f'- <@{player_id}>' for player_id in dnf)}"
+                "\n".join(
+                    [
+                        Markdown.header_3("DNF"),
+                        Markdown.subtext(caption),
+                        Markdown.bulleted_list(mentions),
+                    ]
+                )
             )
 
         row: MessageActionRowBuilder = MessageActionRowBuilder()
