@@ -146,6 +146,7 @@ WORDLE_SEASONS_PER_YEAR: Final[int] = env.int(
         [1, 2, 3, 4, 6, 12], error="Must be one of 1, 2, 3, 4, 6, or 12"
     ),
 )
+MAX_MESSAGE_TEXT: Final[int] = 4000  # Discord limit across a message's text displays
 MAX_RESULTS_IMAGE_BYTES: Final[int] = 5 * 1024 * 1024
 MAX_IMPORT_DATABASE_BYTES: Final[int] = 25 * 1024 * 1024
 WORDLE_ICON: Final[Path] = (

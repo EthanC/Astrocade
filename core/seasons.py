@@ -24,13 +24,14 @@ def format_day(day: date) -> str:
     return f"{day:%b} {day.day}, {day.year}"
 
 
-def timestamp_day(day: date) -> str:
+def timestamp_day(day: date, style: str = "D") -> str:
     """Format a date as a Discord timestamp that renders in each viewer's locale.
 
     Anchored at noon in the configured time zone so the rendered date matches the
-    calendar day for viewers within 12 hours of it.
+    calendar day for viewers within 12 hours of it. Style is a Discord timestamp
+    style: "D" for a long date, "d" for a short date.
     """
-    return f"<t:{int(datetime.combine(day, time(12), TZ).timestamp())}:D>"
+    return f"<t:{int(datetime.combine(day, time(12), TZ).timestamp())}:{style}>"
 
 
 def timestamp_relative(moment: datetime) -> str:

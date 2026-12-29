@@ -72,6 +72,7 @@ from core.consts import (
     ASTROCADE_LOGO,
     DICTIONARY_API_KEY,
     MAX_IMPORT_DATABASE_BYTES,
+    MAX_MESSAGE_TEXT,
     MAX_RESULTS_IMAGE_BYTES,
     REGEX_MARKDOWN_ESCAPE,
     REGEX_WORDLE_PLAYING,
@@ -103,7 +104,7 @@ from core.database import (
 from core.hooks import Hooks
 from core.models import Player, WordlePuzzle, WordleResult, WordleStreak
 from core.ocr import OCR
-from core.seasons import Season, season_caption, season_label, today
+from core.seasons import Season, season_caption, season_label, timestamp_day, today
 from core.templates import Templates, TemplateType, percentage
 
 plugin: GatewayPluginBase = GatewayPluginBase("wordle")
@@ -1600,7 +1601,10 @@ class WordleOps:
         max_attempts: int | None,
         season: Season | None,
     ) -> ContainerComponentBuilder:
-        """Get the formatted puzzle history message for the given Player and season."""
+        """Get the formatted puzzle history message for the given Player and season.
+
+        Entries that would exceed Discord's message text limit are counted, not listed.
+        """
         player: Player = await Database.get_player(client, player_id)
         results: list[WordleResult] = sorted(
             (
@@ -1620,7 +1624,7 @@ class WordleOps:
 
         history: str = f"## Wordle History for <@{player_id}>"
         history += f"\n-# {season_caption(season)}"
-        current: int = 0
+        entries: list[str] = []
 
         for result in results:
             attempts: int = result.attempts
@@ -1637,16 +1641,31 @@ class WordleOps:
                 continue
 
             puzzle_id: int = result.puzzle_id
+            day: str = timestamp_day(result.puzzle_day, "d")
             solution: str = result.puzzle_solution
             score: str = "X" if attempts == 7 else f"{attempts:,}"
             points: int = await WordleOps.get_points(attempts)
 
-            history += f"\n* `{puzzle_id}` ||**`{solution}`**||: **{score}**/6 ({points:,} points)"
+            entries.append(
+                f"\n* {day} `{puzzle_id}` ||**`{solution}`**||: **{score}**/6 ({points:,} points)"
+            )
 
-            current += 1
-
-            if limit and current >= limit:
+            if limit and len(entries) >= limit:
                 break
+
+        for index, entry in enumerate(entries):
+            remaining: int = len(entries) - index
+            more: str = f"\n-# ...and **{remaining:,}** more."
+
+            # Leave room for the remainder line in case the next entry doesn't fit
+            if len(history) + len(entry) + len(more) > MAX_MESSAGE_TEXT:
+                logger.debug(f"Omitted {remaining:,} history entries, message too long")
+
+                history += more
+
+                break
+
+            history += entry
 
         return Templates.generic_thumb(TemplateType.SUCCESS, history, WORDLE_ICON)
 
