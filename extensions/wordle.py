@@ -31,18 +31,22 @@ from hikari import (
     Activity,
     ActivityType,
     Attachment,
+    BadRequestError,
     ButtonStyle,
     CommandChoice,
     CommandInteractionMetadata,
     ComponentInteraction,
     ComponentInteractionCreateEvent,
     ContainerComponent,
+    ForbiddenError,
+    GuildChannel,
     GuildMessageCreateEvent,
     GuildTextChannel,
     HTTPError,
     Member,
     Message,
     MessageReference,
+    NotFoundError,
     PartialChannel,
     Permissions,
     ResponseType,
@@ -77,6 +81,7 @@ from core.consts import (
     MAX_MESSAGE_TEXT,
     MAX_RESULTS_IMAGE_BYTES,
     REGEX_MARKDOWN_ESCAPE,
+    REGEX_MESSAGE_LINK,
     REGEX_WORDLE_PLAYING,
     REGEX_WORDLE_PLAYING_OTHERS,
     REGEX_WORDLE_PLAYING_SEPARATOR,
@@ -154,6 +159,10 @@ class InvalidSeasonError(Exception):
 
 class InvalidDatabaseError(Exception):
     """Raised when a provided file is not a readable Astrocade database."""
+
+
+class InvalidMessageError(Exception):
+    """Raised when a message option value does not identify a readable message."""
 
 
 class WordleImportSummary(NamedTuple):
@@ -259,13 +268,19 @@ def ext_loader(client: GatewayClient) -> None:
 @arc.with_hook(Hooks.command_use)
 @arc.slash_subcommand(
     "import",
-    "Import Wordle data from channel history or an exported database. Requires Administrator permission.",
+    "Import Wordle data from messages or an exported database. Requires Administrator permission.",
 )
 async def command_wordle_import(
     ctx: GatewayContext,
     channel: Option[
         GuildTextChannel | None,
         ChannelParams("Channel whose message history will be searched."),
+    ] = None,
+    message: Option[
+        str | None,
+        StrParams(
+            "Link or ID of a message to import. IDs use the provided or current channel."
+        ),
     ] = None,
     cutoff: Option[
         str | None, StrParams("Message ID to stop importing data at.")
@@ -313,6 +328,19 @@ async def command_wordle_import(
             component=Templates.generic(
                 TemplateType.SUCCESS,
                 f"Merged Wordle data from {Markdown.inline_code(database.filename)}: {added} added.{skipped}",
+            )
+        )
+
+        return
+
+    if message:
+        target: Message = await WordleOps.fetch_message(
+            ctx.client, message, channel.id if channel else ctx.channel_id, ctx.guild_id
+        )
+
+        await ctx.respond(
+            component=await WordleOps.get_message_import_message(
+                ctx.client, target, ctx.guild_id
             )
         )
 
@@ -692,43 +720,9 @@ async def command_wordle_puzzle(
 @arc.message_command("Import Wordle Data")
 async def command_wordle_import_message(ctx: GatewayContext, msg: Message) -> None:
     """Handle the Import Wordle Data message command."""
-    found: list[WordleResult] = []
-    results: WordleResult | list[WordleResult] | None = await WordleOps.import_data(
-        ctx.client, msg
-    )
-
-    if isinstance(results, list):
-        found.extend(results)
-    elif results:
-        found.append(results)
-
-    # Check for Forwarded Message
-    if msg.message_reference:
-        ref: MessageReference = msg.message_reference
-
-        if ref.type == MessageReferenceType.FORWARD and ref.id:
-            fwd: Message = await ctx.client.rest.fetch_message(ref.channel_id, ref.id)
-            results = await WordleOps.import_data(
-                ctx.client, fwd, guild_id=ref.guild_id
-            )
-
-            if isinstance(results, list):
-                found.extend(results)
-            elif results:
-                found.append(results)
-
-    if not found:
-        await ctx.respond(
-            component=Templates.generic(
-                TemplateType.INFO, "No new Wordle data found in the provided message."
-            )
-        )
-
-        return
-
     await ctx.respond(
-        component=Templates.generic(
-            TemplateType.SUCCESS, "Imported Wordle result(s) from the provided message."
+        component=await WordleOps.get_message_import_message(
+            ctx.client, msg, ctx.guild_id
         )
     )
 
@@ -883,6 +877,15 @@ async def error_handler(ctx: GatewayContext, error: Exception) -> None:
         await ctx.respond(
             component=Templates.generic(
                 TemplateType.ERROR, f"Failed to import database: {error}"
+            )
+        )
+
+        return
+    elif isinstance(error, InvalidMessageError):
+        await ctx.respond(
+            component=Templates.generic(
+                TemplateType.ERROR,
+                f"Couldn't find message {Markdown.inline_code(str(error))}. Check the link or ID, that it's from this server, and that I can view its channel.",
             )
         )
 
@@ -2252,6 +2255,74 @@ class WordleOps:
         return await WordleOps._import_streak(
             client, msg, guild_id=guild_id, event=event
         ) or await WordleOps._import_share(client, msg, guild_id=guild_id, event=event)
+
+    @staticmethod
+    async def fetch_message(
+        client: GatewayClient,
+        value: str,
+        channel_id: Snowflake,
+        guild_id: Snowflake | None,
+    ) -> Message:
+        """Fetch a message of the provided server by its link, or by its ID in a channel."""
+        value = value.strip()
+        message_id: str = value
+        link: Match[str] | None = re.fullmatch(REGEX_MESSAGE_LINK, value)
+
+        if link:
+            channel_id = Snowflake(link.group(2))
+            message_id = link.group(3)
+        elif not (value.isascii() and value.isdecimal()):
+            raise InvalidMessageError(value)
+
+        try:
+            if link:
+                # The server ID in a link can be edited, so check the channel itself
+                channel: PartialChannel = await client.rest.fetch_channel(channel_id)
+
+                if not isinstance(channel, GuildChannel) or (
+                    channel.guild_id != guild_id
+                ):
+                    logger.debug(
+                        f"Skipped message link {value}, channel is not in server {guild_id}"
+                    )
+                    logger.trace(f"{channel=}")
+
+                    raise InvalidMessageError(value)
+
+            return await client.rest.fetch_message(channel_id, int(message_id))
+        except (BadRequestError, ForbiddenError, NotFoundError) as e:
+            logger.opt(exception=e).debug(
+                f"Failed to fetch message {message_id} in channel {channel_id}"
+            )
+
+            raise InvalidMessageError(value) from e
+
+    @staticmethod
+    async def get_message_import_message(
+        client: GatewayClient, msg: Message, guild_id: Snowflake | None
+    ) -> ContainerComponentBuilder:
+        """Import a single message, or the one it forwards, and build the reply."""
+        # Fetched messages don't include their server, which resolving names requires
+        found: bool = bool(await WordleOps.import_data(client, msg, guild_id=guild_id))
+
+        # Check for Forwarded Message
+        if msg.message_reference:
+            ref: MessageReference = msg.message_reference
+
+            if ref.type == MessageReferenceType.FORWARD and ref.id:
+                fwd: Message = await client.rest.fetch_message(ref.channel_id, ref.id)
+
+                if await WordleOps.import_data(client, fwd, guild_id=ref.guild_id):
+                    found = True
+
+        if not found:
+            return Templates.generic(
+                TemplateType.INFO, "No new Wordle data found in the provided message."
+            )
+
+        return Templates.generic(
+            TemplateType.SUCCESS, "Imported Wordle result(s) from the provided message."
+        )
 
     @staticmethod
     async def _import_streak(

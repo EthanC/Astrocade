@@ -133,6 +133,9 @@ REGEX_WORDLE_PLAYING_OTHERS: Final[Pattern[str]] = re.compile(
     r"\s+and\s+[\d,]+\s+others?$"
 )
 REGEX_WORDLE_PLAYING_SEPARATOR: Final[Pattern[str]] = re.compile(r"\s+and\s+")
+REGEX_MESSAGE_LINK: Final[Pattern[str]] = re.compile(
+    r"https?://(?:\w+\.)?discord(?:app)?\.com/channels/([0-9]+)/([0-9]+)/([0-9]+)/?(?:\?\S*)?"
+)
 REGEX_MARKDOWN_ESCAPE: Final[Pattern[str]] = re.compile(r"\\([^\w\s])")
 WORDLE_NAME_LOOKBACK: Final[timedelta] = timedelta(days=2)
 REGEX_WORDLE_SHARE: Final[Pattern[str]] = re.compile(r"Wordle\s+(\d+)\s+([0-6X])/6")
