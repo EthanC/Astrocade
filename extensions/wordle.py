@@ -25,6 +25,7 @@ from arc import (
     StrParams,
     UserParams,
 )
+from clyde.timestamp import Timestamp
 from hikari import (
     Activity,
     ActivityType,
@@ -104,7 +105,7 @@ from core.database import (
 from core.hooks import Hooks
 from core.models import Player, WordlePuzzle, WordleResult, WordleStreak
 from core.ocr import OCR
-from core.seasons import Season, season_caption, season_label, timestamp_day, today
+from core.seasons import Season, noon, season_caption, season_label, today
 from core.templates import Templates, TemplateType, percentage
 
 plugin: GatewayPluginBase = GatewayPluginBase("wordle")
@@ -631,7 +632,7 @@ async def command_wordle_puzzle(
     total_players: int = await Database.count_players(ctx.client)
 
     details: str = f"## Wordle Puzzle `{puzzle.id}`"
-    details += f"\n-# {timestamp_day(puzzle.day)}"
+    details += f"\n-# {Timestamp.long_date(noon(puzzle.day))}"
     details += f"\n### Solution: ||`{puzzle.solution}`||"
 
     if definition:
@@ -1642,7 +1643,7 @@ class WordleOps:
                 continue
 
             puzzle_id: int = result.puzzle_id
-            day: str = timestamp_day(result.puzzle_day, "d")
+            day: str = Timestamp.short_date(noon(result.puzzle_day))
             solution: str = result.puzzle_solution
             score: str = "X" if attempts == 7 else f"{attempts:,}"
             points: int = await WordleOps.get_points(attempts)
@@ -1792,7 +1793,7 @@ class WordleOps:
 
         if dnf:
             container.add_text_display(
-                f"### DNF\n-# **{len(dnf):,}** player{'' if len(dnf) == 1 else 's'} did not complete puzzle `{puzzle.id}` ({timestamp_day(puzzle.day, 'd')})."
+                f"### DNF\n-# **{len(dnf):,}** player{'' if len(dnf) == 1 else 's'} did not complete puzzle `{puzzle.id}` ({Timestamp.short_date(noon(puzzle.day))})."
                 f"\n{'\n'.join(f'- <@{player_id}>' for player_id in dnf)}"
             )
 

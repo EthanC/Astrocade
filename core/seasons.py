@@ -6,6 +6,8 @@ from datetime import MAXYEAR, MINYEAR, date, datetime, time, timedelta
 from re import Match, Pattern
 from typing import Final, Self
 
+from clyde.timestamp import Timestamp
+
 from core.consts import TZ, WORDLE_SEASONS_PER_YEAR
 
 SEASON_MONTHS: Final[int] = 12 // WORDLE_SEASONS_PER_YEAR
@@ -24,19 +26,13 @@ def format_day(day: date) -> str:
     return f"{day:%b} {day.day}, {day.year}"
 
 
-def timestamp_day(day: date, style: str = "D") -> str:
-    """Format a date as a Discord timestamp that renders in each viewer's locale.
+def noon(day: date) -> datetime:
+    """Return noon of the given day in the configured time zone.
 
-    Anchored at noon in the configured time zone so the rendered date matches the
-    calendar day for viewers within 12 hours of it. Style is a Discord timestamp
-    style: "D" for a long date, "d" for a short date.
+    Anchors Discord timestamps so the rendered date matches the calendar day for
+    viewers within 12 hours of the time zone.
     """
-    return f"<t:{int(datetime.combine(day, time(12), TZ).timestamp())}:{style}>"
-
-
-def timestamp_relative(moment: datetime) -> str:
-    """Format a moment as a Discord relative timestamp (e.g. "in 29 days")."""
-    return f"<t:{int(moment.timestamp())}:R>"
+    return datetime.combine(day, time(12), TZ)
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -136,7 +132,7 @@ class Season:
     @property
     def dates(self: Self) -> str:
         """Display range of the days covered by the season, as Discord timestamps."""
-        return f"{timestamp_day(self.start)} – {timestamp_day(self.end)}"
+        return f"{Timestamp.long_date(noon(self.start))} – {Timestamp.long_date(noon(self.end))}"
 
     @property
     def dates_plain(self: Self) -> str:
@@ -165,6 +161,6 @@ def season_caption(season: Season | None, on: date | None = None) -> str:
     on = on or today()
 
     if season.contains(on):
-        return f"{season.label} · Season ends {timestamp_relative(season.ends_at)}"
+        return f"{season.label} · Season ends {Timestamp.relative_time(season.ends_at)}"
 
     return f"{season.label} · {season.dates}"
