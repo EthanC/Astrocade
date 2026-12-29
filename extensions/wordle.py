@@ -1632,6 +1632,41 @@ class WordleOps:
         )
 
     @staticmethod
+    def _append_entries(message: str, entries: list[str], total: int) -> str:
+        """Append entries to a message as a bulleted list, then the count of the total left unlisted.
+
+        Entries that would exceed Discord's message text limit are counted, not listed.
+        """
+        listed: int = 0
+
+        for item in entries:
+            entry: str = f"\n{Markdown.bulleted_list([item])}"
+            more: str = WordleOps._remaining_line(total - listed)
+
+            # Leave room for the remainder line in case the next entry doesn't fit
+            if len(message) + len(entry) + len(more) > MAX_MESSAGE_TEXT:
+                logger.debug(
+                    f"Omitted {len(entries) - listed:,} entries, message too long"
+                )
+
+                break
+
+            message += entry
+            listed += 1
+
+        if total > listed:
+            message += WordleOps._remaining_line(total - listed)
+
+        return message
+
+    @staticmethod
+    def _remaining_line(remaining: int) -> str:
+        """Format the line that ends a list with entries left out."""
+        return (
+            f"\n{Markdown.subtext(f'...and {Markdown.bold(f"{remaining:,}")} more.')}"
+        )
+
+    @staticmethod
     async def get_history_message(
         client: GatewayClient,
         player_id: int,
@@ -1696,20 +1731,7 @@ class WordleOps:
             if limit and len(entries) >= limit:
                 break
 
-        for index, item in enumerate(entries):
-            entry: str = f"\n{Markdown.bulleted_list([item])}"
-            remaining: int = len(entries) - index
-            more: str = f"\n{Markdown.subtext(f'...and {Markdown.bold(f"{remaining:,}")} more.')}"
-
-            # Leave room for the remainder line in case the next entry doesn't fit
-            if len(history) + len(entry) + len(more) > MAX_MESSAGE_TEXT:
-                logger.debug(f"Omitted {remaining:,} history entries, message too long")
-
-                history += more
-
-                break
-
-            history += entry
+        history = WordleOps._append_entries(history, entries, len(entries))
 
         return Templates.generic_thumb(TemplateType.SUCCESS, history, WORDLE_ICON)
 
@@ -1734,30 +1756,22 @@ class WordleOps:
             client, player_id, limit, season
         )
 
-        result: list[str] = [
-            Markdown.header_2("Missing Wordle Puzzle Completions"),
-            Markdown.subtext(season_caption(season)),
-            Markdown.subtext(
-                f"{Markdown.user_mention(player_id)} is missing {Markdown.bold(f'{missing:,}')} of {total:,} completions ({percentage(missing, total):,}%)."
-            ),
-            Markdown.bulleted_list(
-                [
-                    f"{Markdown.inline_code(str(puzzle.id))} {Markdown.spoiler(Markdown.bold(Markdown.inline_code(puzzle.solution)))}"
-                    for puzzle in puzzles
-                ]
-            ),
-        ]
-
-        remaining: int = missing - len(puzzles)
-
-        if remaining:
-            result.append(
-                Markdown.subtext(f"...and {Markdown.bold(f'{remaining:,}')} more.")
-            )
-
-        return Templates.generic_thumb(
-            TemplateType.SUCCESS, "\n".join(result), WORDLE_ICON
+        result: str = "\n".join(
+            [
+                Markdown.header_2("Missing Wordle Puzzle Completions"),
+                Markdown.subtext(season_caption(season)),
+                Markdown.subtext(
+                    f"{Markdown.user_mention(player_id)} is missing {Markdown.bold(f'{missing:,}')} of {total:,} completions ({percentage(missing, total):,}%)."
+                ),
+            ]
         )
+        entries: list[str] = [
+            f"{Timestamp.short_date(noon(puzzle.day))} {Markdown.inline_code(str(puzzle.id))} {Markdown.spoiler(Markdown.bold(Markdown.inline_code(puzzle.solution)))}"
+            for puzzle in puzzles
+        ]
+        result = WordleOps._append_entries(result, entries, missing)
+
+        return Templates.generic_thumb(TemplateType.SUCCESS, result, WORDLE_ICON)
 
     @staticmethod
     async def get_leaderboard_message(
