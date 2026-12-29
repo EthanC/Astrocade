@@ -407,6 +407,91 @@ async def command_wordle_import(
 
 
 @group.include
+@arc.with_hook(arc.owner_only)
+@arc.with_hook(Hooks.command_use)
+@arc.slash_subcommand(
+    "manual",
+    "Create or update a player's result for a Wordle puzzle. Only usable by the bot owner.",
+)
+async def command_wordle_manual(
+    ctx: GatewayContext,
+    user: Option[User, UserParams("User whose result will be created or updated.")],
+    puzzle: Option[
+        int,
+        IntParams(
+            "Unique identifier of the puzzle, represented by the number of days since Wordle began.",
+            min=1,
+        ),
+    ],
+    attempts: Option[
+        int,
+        IntParams(
+            "Attempts taken to solve the puzzle. Use 7 for a fail.", min=1, max=7
+        ),
+    ],
+) -> None:
+    """Handle the /wordle manual command."""
+    if user.is_bot:
+        await ctx.respond(
+            component=Templates.generic(
+                TemplateType.ERROR,
+                f"{Markdown.user_mention(user.id)} is a bot and can't have Wordle results.",
+            )
+        )
+
+        return
+
+    # Players in time zones ahead of the bot may already be on tomorrow's puzzle
+    if puzzle > WordleOps.puzzle_id_for_day(today()) + 1:
+        await ctx.respond(
+            component=Templates.generic(
+                TemplateType.ERROR,
+                f"Wordle Puzzle {Markdown.inline_code(str(puzzle))} hasn't been released yet.",
+            )
+        )
+
+        return
+
+    # Resolve the puzzle first so a failed lookup doesn't leave behind an empty player
+    wordle: WordlePuzzle | None = await WordleOps.get_puzzle(
+        ctx.client, puzzle, WordleOps.puzzle_day_for_id(puzzle)
+    )
+
+    if not wordle:
+        raise RuntimeError(
+            f"Cannot set WordleResult {user.id}_{puzzle} without puzzle data"
+        )
+
+    player: Player = await Database.get_player(ctx.client, user.id)
+    existing: WordleResult | None = await WordleOps.get_result(
+        ctx.client, player.id, wordle.id
+    )
+    target: str = f"{Markdown.user_mention(player.id)}'s result for Wordle Puzzle {Markdown.inline_code(str(wordle.id))} ({Timestamp.short_date(noon(wordle.day))})"
+    score: str = f"{Markdown.bold('X' if attempts == 7 else str(attempts))}/6"
+
+    if existing and existing.attempts == attempts:
+        await ctx.respond(
+            component=Templates.generic(
+                TemplateType.INFO, f"{target} is already recorded as {score}."
+            )
+        )
+
+        return
+
+    await WordleOps.add_result(
+        ctx.client, attempts, player.id, wordle.id, authoritative=True
+    )
+
+    message: str = f"Added {target}: {score}."
+
+    if existing:
+        previous: str = "X" if existing.attempts == 7 else str(existing.attempts)
+        message = f"Updated {target}: {Markdown.bold(previous)}/6 to {score}."
+
+    await ctx.respond(component=Templates.generic(TemplateType.SUCCESS, message))
+
+
+@group.include
 @arc.with_hook(Hooks.command_use)
 @arc.slash_subcommand(
     "stats", "Fetch Wordle statistics for yourself or the provided user."
@@ -937,8 +1022,8 @@ class WordleOps:
         Add a WordleResult for the given Player and WordlePuzzle to the database.
 
         An existing result with different attempts is kept, unless the reported result is
-        authoritative (it names its own player and puzzle, like a share message), in which
-        case the existing result is corrected.
+        authoritative (it names its own player and puzzle, like a share message or manual
+        entry), in which case the existing result is corrected.
         """
         engine: AsyncEngine = client.get_type_dependency(AsyncEngine)
 
@@ -960,7 +1045,7 @@ class WordleOps:
 
             async with AsyncSession(engine) as session:
                 logger.warning(
-                    f"Correcting WordleResult {result.id} from {result.attempts} to {attempts} attempts, the existing result was likely misattributed"
+                    f"Correcting WordleResult {result.id} from {result.attempts} to {attempts} attempts"
                 )
                 logger.trace(f"{result=}\n{engine=}\n{session=}")
 
