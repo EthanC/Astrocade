@@ -21,7 +21,7 @@ There is no web server, no test suite, and no migration tool.
 
 - Running locally needs a `.env` in the repo root (copy `.env.example`; variables are documented in the README table). `core/consts.py` loads it at import time. `DISCORD_BOT_TOKEN` is the only variable without a default; importing `core.consts` without it raises. The bot requires the privileged **Message Content** intent on the Discord application.
 - CI runs `uv run ruff check .` and `uv run ruff format --check .`; both must pass. `ruff check` has `fix = true`, so it rewrites import order and some docstring issues in place; re-read files after running it.
-- `uv run ty check .` passes with zero diagnostics and must stay that way. It is not run in CI (ty is pre-1.0 and a new release can flag previously clean code), so run it locally before committing. When ty can't resolve a sqlmodel `select()` overload, wrap the columns in `col()`.
+- `uv run ty check .` passes with zero diagnostics and must stay that way. It is not run in CI (a new ty release can flag previously clean code), so run it locally before committing. When ty can't resolve a sqlmodel `select()` overload, wrap the columns in `col()`.
 - Line endings are LF everywhere, enforced by `.gitattributes` (`* text=auto eol=lf`) and ruff's `line-ending = "lf"`.
 
 ## Layout
