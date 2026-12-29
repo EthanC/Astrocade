@@ -136,6 +136,7 @@ REGEX_WORDLE_PLAYING_SEPARATOR: Final[Pattern[str]] = re.compile(r"\s+and\s+")
 REGEX_MARKDOWN_ESCAPE: Final[Pattern[str]] = re.compile(r"\\([^\w\s])")
 WORDLE_NAME_LOOKBACK: Final[timedelta] = timedelta(days=2)
 REGEX_WORDLE_SHARE: Final[Pattern[str]] = re.compile(r"Wordle\s+(\d+)\s+([0-6X])/6")
+WORDLE_SHARE_REACTION: Final[str] = "✅"
 WORDLE_CUTOFF_HOUR: Final[int] = env.int(Environment.WORDLE_CUTOFF_HOUR, 3)
 WORDLE_EPOCH: Final[date] = date(2021, 6, 19)  # Day of Wordle puzzle 0
 WORDLE_SEASONS_PER_YEAR: Final[int] = env.int(

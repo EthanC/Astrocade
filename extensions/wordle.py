@@ -37,6 +37,7 @@ from hikari import (
     ContainerComponent,
     GuildMessageCreateEvent,
     GuildTextChannel,
+    HTTPError,
     Member,
     Message,
     MessageReference,
@@ -86,6 +87,7 @@ from core.consts import (
     WORDLE_EPOCH,
     WORDLE_ICON,
     WORDLE_NAME_LOOKBACK,
+    WORDLE_SHARE_REACTION,
     Direction,
     WordleLeaderboardType,
     WordlePoints,
@@ -2682,9 +2684,25 @@ class WordleOps:
             )
 
         # A share names its own player and puzzle, so it overrides inferred streak data
-        return await WordleOps.add_result(
+        result: WordleResult | None = await WordleOps.add_result(
             client, attempts, player.id, puzzle.id, authoritative=True
         )
+
+        # No result means an identical one was already recorded, which is still a success
+        if not any(
+            reaction.is_me and reaction.emoji == WORDLE_SHARE_REACTION
+            for reaction in msg.reactions
+        ):
+            try:
+                await client.rest.add_reaction(
+                    msg.channel_id, msg.id, WORDLE_SHARE_REACTION
+                )
+            except HTTPError as e:
+                logger.opt(exception=e).warning(
+                    f"Failed to react to Wordle share message {msg.id}"
+                )
+
+        return result
 
     @staticmethod
     async def get_definition(word: str) -> str | None:
