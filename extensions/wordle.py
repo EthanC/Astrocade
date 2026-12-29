@@ -631,6 +631,7 @@ async def command_wordle_puzzle(
     total_players: int = await Database.count_players(ctx.client)
 
     details: str = f"## Wordle Puzzle `{puzzle.id}`"
+    details += f"\n-# {timestamp_day(puzzle.day)}"
     details += f"\n### Solution: ||`{puzzle.solution}`||"
 
     if definition:
