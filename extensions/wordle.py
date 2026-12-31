@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from asyncio import sleep, to_thread
+from asyncio import gather, sleep, to_thread
 from collections import Counter
 from datetime import date, datetime, timedelta
 from operator import pos
@@ -79,6 +79,8 @@ from sqlmodel.sql.expression import Select
 from core.charts import Charts, ChartSeries
 from core.consts import (
     ASTROCADE_LOGO,
+    CHART_COLORS,
+    CHART_LINE_STYLES,
     DICTIONARY_API_KEY,
     MAX_IMPORT_DATABASE_BYTES,
     MAX_MESSAGE_TEXT,
@@ -1598,10 +1600,10 @@ class WordleOps:
             return WordleStats._make(row) if row else None
 
     @staticmethod
-    async def get_points_history(
+    async def get_attempts_history(
         client: GatewayClient, player_ids: Sequence[int], season: Season | None
     ) -> dict[int, list[tuple[int, int]]]:
-        """Get the puzzle ID and points of the given Players' results in the given season, oldest first. None is All-Time."""
+        """Get the puzzle ID and attempts of the given Players' results in the given season, oldest first. None is All-Time."""
         engine: AsyncEngine = client.get_type_dependency(AsyncEngine)
         history: dict[int, list[tuple[int, int]]] = {id: [] for id in player_ids}
 
@@ -1619,16 +1621,146 @@ class WordleOps:
             )
 
             logger.debug(
-                f"Find {season_label(season)} points history for {len(player_ids):,} players"
+                f"Find {season_label(season)} attempts history for {len(player_ids):,} players"
             )
             logger.trace(f"{statement=}\n{engine=}\n{session=}")
 
             for player_id, puzzle_id, attempts in await session.exec(statement):
-                history[player_id].append(
-                    (puzzle_id, await WordleOps.get_points(attempts))
-                )
+                history[player_id].append((puzzle_id, attempts))
 
         return history
+
+    @staticmethod
+    async def get_standings_history(
+        category: WordleLeaderboardType, history: dict[int, list[tuple[int, int]]]
+    ) -> dict[int, list[tuple[int, int]]]:
+        """Get the puzzle ID and leaderboard value of each Player after every puzzle in the given attempts history, oldest first.
+
+        Values follow _stats_statement, so the last ones match the leaderboard. Each Player starts at their first value and keeps it through puzzles they missed. Doesn't support seasonal wins, see get_wins_history.
+        """
+        puzzles: list[int] = sorted(
+            {puzzle_id for results in history.values() for puzzle_id, _ in results}
+        )
+        standings: dict[int, list[tuple[int, int]]] = {}
+
+        for player_id, results in history.items():
+            played: dict[int, int] = dict(results)
+            total: int = 0
+            completions: int = 0
+            solves: int = 0
+
+            standings[player_id] = []
+
+            for puzzle_id in puzzles:
+                if attempts := played.get(puzzle_id):
+                    solved: bool = attempts != 7
+                    completions += 1
+                    solves += solved
+
+                    match category:
+                        case WordleLeaderboardType.POINTS:
+                            total += await WordleOps.get_points(attempts)
+                        case WordleLeaderboardType.POINTS_GROSS if solved:
+                            total += await WordleOps.get_points(attempts)
+                        case WordleLeaderboardType.AVERAGES if solved:
+                            total += attempts
+                        case WordleLeaderboardType.FAILS:
+                            total += not solved
+                        case WordleLeaderboardType.ACES:
+                            total += attempts == 1
+                        case WordleLeaderboardType.COMPLETIONS:
+                            total += 1
+
+                if category == WordleLeaderboardType.AVERAGES:
+                    if solves:
+                        # int(x + 0.5) rounds half away from zero to match SQLite's ROUND()
+                        standings[player_id].append(
+                            (puzzle_id, int(total / solves + 0.5))
+                        )
+                elif completions:
+                    standings[player_id].append((puzzle_id, total))
+
+        return standings
+
+    @staticmethod
+    def get_wins_history(
+        player_ids: Sequence[int], winners: dict[Season, list[int]], first: date
+    ) -> dict[int, list[tuple[int, int]]]:
+        """Get the puzzle ID and total wins of each given Player as of each season's last puzzle, oldest first. Starts without wins on the first day."""
+        start: int = WordleOps.puzzle_id_for_day(first)
+        history: dict[int, list[tuple[int, int]]] = {
+            id: [(start, 0)] for id in player_ids
+        }
+
+        for season in sorted(winners):
+            end: int = WordleOps.puzzle_id_for_day(season.end)
+
+            for player_id, points in history.items():
+                puzzle_id, wins = points[-1]
+
+                if puzzle_id < end - 1:
+                    # Keeps the line flat until the season is decided
+                    points.append((end - 1, wins))
+
+                points.append((end, wins + (player_id in winners[season])))
+
+        return history
+
+    @staticmethod
+    async def get_chart_styles(client: GatewayClient) -> dict[int, tuple[str, str]]:
+        """Get the chart line color and style of every Player with a WordleResult.
+
+        They are assigned in the order Players first appeared, so a Player looks the same on every leaderboard and in every season.
+        """
+        engine: AsyncEngine = client.get_type_dependency(AsyncEngine)
+
+        async with AsyncSession(engine) as session:
+            statement: SelectOfScalar[int] = (
+                select(col(WordleResult.player_id))
+                .group_by(col(WordleResult.player_id))
+                .order_by(
+                    func.min(col(WordleResult.puzzle_id)), col(WordleResult.player_id)
+                )
+            )
+
+            logger.debug("Find players in order of their first WordleResult")
+            logger.trace(f"{statement=}\n{engine=}\n{session=}")
+
+            results: ScalarResult[int] = await session.exec(statement)
+            styles: dict[int, tuple[str, str]] = {}
+
+            for index, player_id in enumerate(results):
+                cycle, color = divmod(index, len(CHART_COLORS))
+                styles[player_id] = (
+                    CHART_COLORS[color],
+                    CHART_LINE_STYLES[cycle % len(CHART_LINE_STYLES)],
+                )
+
+            return styles
+
+    @staticmethod
+    async def get_leaderboard_chart(
+        client: GatewayClient, history: dict[int, list[tuple[int, int]]], unit: str
+    ) -> bytes:
+        """Render a chart of the given leaderboard values per Player and puzzle, with the Players in the given order."""
+        styles: dict[int, tuple[str, str]] = await WordleOps.get_chart_styles(client)
+        series: list[ChartSeries] = await gather(
+            *(
+                WordleOps.get_chart_series(
+                    client, player_id, points, *styles[player_id]
+                )
+                for player_id, points in history.items()
+            )
+        )
+
+        return await to_thread(
+            Charts.line,
+            series,
+            "Puzzle",
+            unit.capitalize(),
+            x_format=WordleOps.format_puzzle_day,
+            dots=False,
+        )
 
     @staticmethod
     def get_points_ticks(history: dict[int, list[tuple[int, int]]]) -> list[int]:
@@ -1655,6 +1787,7 @@ class WordleOps:
         player_id: int,
         points: Sequence[tuple[int, int]],
         color: str,
+        style: str = "solid",
     ) -> ChartSeries:
         """Get the chart series of the given Player's points, with their display name and avatar if available."""
         label: str = str(player_id)
@@ -1674,7 +1807,9 @@ class WordleOps:
                 f"Failed to fetch display name or avatar of player {player_id}"
             )
 
-        return ChartSeries(label=label, points=points, color=color, icon=icon)
+        return ChartSeries(
+            label=label, points=points, color=color, icon=icon, style=style
+        )
 
     @staticmethod
     async def get_leaderboard(
@@ -1806,9 +1941,16 @@ class WordleOps:
             ),
         ]
 
-        history: dict[int, list[tuple[int, int]]] = await WordleOps.get_points_history(
-            client, [player_id], season
-        )
+        attempts: dict[
+            int, list[tuple[int, int]]
+        ] = await WordleOps.get_attempts_history(client, [player_id], season)
+        history: dict[int, list[tuple[int, int]]] = {
+            id: [
+                (puzzle_id, await WordleOps.get_points(count))
+                for puzzle_id, count in results
+            ]
+            for id, results in attempts.items()
+        }
         chart: bytes = await to_thread(
             Charts.line,
             [
@@ -1819,7 +1961,7 @@ class WordleOps:
             "Puzzle",
             "Points",
             WordleOps.get_points_ticks(history),
-            lambda id: format_day_short(WordleOps.puzzle_day_for_id(id)),
+            WordleOps.format_puzzle_day,
         )
 
         return Templates.generic_thumb(
@@ -1979,7 +2121,7 @@ class WordleOps:
         *,
         completions: bool = False,
     ) -> ContainerComponentBuilder:
-        """Get the formatted leaderboard message for the given category and season.
+        """Get the formatted leaderboard message for the given category and season, with a chart of how the listed Players got there.
 
         When completions is set, each entry also shows the Player's completions out of the season's puzzles. Seasonal wins ignore it.
         """
@@ -1988,6 +2130,7 @@ class WordleOps:
         label: str
         caption: str
         players: list[tuple[int, int, str]]  # (player_id, value, suffix)
+        history: dict[int, list[tuple[int, int]]]
 
         if category == WordleLeaderboardType.SEASONAL_WINS:
             # Seasonal wins span every completed season, regardless of the selected season
@@ -2000,12 +2143,16 @@ class WordleOps:
 
             title, unit, label = "Wordle Seasonal Wins Leaderboard", "wins", category
             caption = f"All-Time · {Markdown.bold(f'{len(seasons):,}')} completed season{'' if len(seasons) == 1 else 's'}"
-            players = [
-                (player_id, wins, "")
-                for player_id, wins in await WordleOps.get_leaderboard_wins(
-                    plugin.client, seasons, limit, direction
-                )
-            ]
+            standings, winners = await WordleOps.get_leaderboard_wins(
+                plugin.client, seasons, limit, direction
+            )
+            players = [(player_id, wins, "") for player_id, wins in standings]
+            history = WordleOps.get_wins_history(
+                [player_id for player_id, _ in standings],
+                winners,
+                await WordleOps.get_first_puzzle_day(plugin.client)
+                or seasons[-1].start,
+            )
         else:
             title, field, unit = LEADERBOARDS[category]
             label, caption = season_label(season), season_caption(season)
@@ -2024,6 +2171,12 @@ class WordleOps:
                     plugin.client, category, season, limit, direction
                 )
             ]
+            history = await WordleOps.get_standings_history(
+                category,
+                await WordleOps.get_attempts_history(
+                    plugin.client, [player_id for player_id, _, _ in players], season
+                ),
+            )
 
         if not players:
             return Templates.generic(
@@ -2041,9 +2194,14 @@ class WordleOps:
                 ]
             ),
         ]
+        chart: bytes = await WordleOps.get_leaderboard_chart(
+            plugin.client, history, unit
+        )
 
         return Templates.generic_thumb(
             TemplateType.SUCCESS, "\n".join(board), WORDLE_ICON
+        ).add_media_gallery(
+            [MediaGalleryItemBuilder(media=Bytes(chart, "wordle_leaderboard.png"))]
         )
 
     @staticmethod
@@ -2159,12 +2317,14 @@ class WordleOps:
     @staticmethod
     async def get_leaderboard_wins(
         client: GatewayClient, seasons: list[Season], limit: int, direction: str
-    ) -> list[tuple[int, int]]:
-        """Get the top Players ordered by their count of wins across the given seasons, as (player_id, wins)."""
+    ) -> tuple[list[tuple[int, int]], dict[Season, list[int]]]:
+        """Get the top Players ordered by their count of wins across the given seasons, as (player_id, wins), and the winners of each season."""
         wins: Counter[int] = Counter()
+        winners: dict[Season, list[int]] = {}
 
         for season in seasons:
-            wins.update(await WordleOps.get_season_winners(client, season))
+            winners[season] = await WordleOps.get_season_winners(client, season)
+            wins.update(winners[season])
 
         players: list[tuple[int, int]] = sorted(
             wins.items(),
@@ -2175,9 +2335,9 @@ class WordleOps:
         logger.debug(
             f"Found {len(players):,} players for Wordle seasonal wins leaderboard"
         )
-        logger.trace(f"{players=}")
+        logger.trace(f"{players=}\n{winners=}")
 
-        return players
+        return players, winners
 
     @staticmethod
     async def count_results(client: GatewayClient) -> int:
@@ -2329,6 +2489,11 @@ class WordleOps:
     def puzzle_day_for_id(id: int) -> date:
         """Return the day of a given Wordle puzzle ID (days since launch)."""
         return WORDLE_EPOCH + timedelta(days=id)
+
+    @staticmethod
+    def format_puzzle_day(id: int) -> str:
+        """Format the date of the given puzzle ID as a chart label, e.g. "Oct 1"."""
+        return format_day_short(WordleOps.puzzle_day_for_id(id))
 
     @staticmethod
     async def read_results_image(msg: Message) -> int | None:

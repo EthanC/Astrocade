@@ -73,6 +73,22 @@ class Colors(StrEnum):
     WHITE = "#FBFBFB"
 
 
+CHART_COLORS: Final[tuple[str, ...]] = (
+    "#338CED",  # Blue
+    "#E76624",  # Orange
+    "#00A888",  # Aqua
+    "#D28E05",  # Yellow
+    "#E24D8B",  # Magenta
+    "#0AAC23",  # Green
+    "#9887EF",  # Violet
+    "#EB6263",  # Red
+)
+"""Line colors of charts with several series, ordered so that neighbors are distinct to colorblind viewers in both Discord themes."""
+
+CHART_LINE_STYLES: Final[tuple[str, ...]] = ("solid", "dashed", "dotted", "dashdot")
+"""Line styles that tell apart series sharing a color once CHART_COLORS runs out."""
+
+
 class Direction(StrEnum):
     """Enumeration of sorting directions."""
 
