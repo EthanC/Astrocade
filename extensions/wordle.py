@@ -115,7 +115,14 @@ from core.database import (
 from core.hooks import Hooks
 from core.models import Player, WordlePuzzle, WordleResult, WordleStreak
 from core.ocr import OCR
-from core.seasons import Season, noon, season_caption, season_label, today
+from core.seasons import (
+    Season,
+    format_day_short,
+    noon,
+    season_caption,
+    season_label,
+    today,
+)
 from core.templates import Templates, TemplateType, percentage
 
 plugin: GatewayPluginBase = GatewayPluginBase("wordle")
@@ -1812,6 +1819,7 @@ class WordleOps:
             "Puzzle",
             "Points",
             WordleOps.get_points_ticks(history),
+            lambda id: format_day_short(WordleOps.puzzle_day_for_id(id)),
         )
 
         return Templates.generic_thumb(

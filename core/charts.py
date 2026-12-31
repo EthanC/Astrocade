@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from io import BytesIO
 from threading import Lock
-from typing import Final, Self, Sequence
+from typing import Callable, Final, Self, Sequence
 from unicodedata import normalize
 
 import numpy as np
@@ -120,8 +120,9 @@ class Charts:
         x_label: str,
         y_label: str,
         y_ticks: Sequence[int],
+        x_format: Callable[[int], str] = str,
     ) -> bytes:
-        """Render a line chart as a transparent PNG. The y axis spans the given ticks.
+        """Render a line chart as a transparent PNG. The y axis spans the given ticks, and x_format returns the tick label of an x value.
 
         Blocking, so call it through asyncio.to_thread.
         """
@@ -137,7 +138,7 @@ class Charts:
                 Charts._draw_series(axes, entry, scale) for entry in series
             ]
 
-            Charts._style_axes(axes, x, x_label, y_label, y_ticks)
+            Charts._style_axes(axes, x, x_label, y_label, y_ticks, x_format)
 
             Charts._add_legend(figure, series, lines)
 
@@ -208,16 +209,29 @@ class Charts:
 
     @staticmethod
     def _style_axes(
-        axes: Axes, x: Sequence[int], x_label: str, y_label: str, y_ticks: Sequence[int]
+        axes: Axes,
+        x: Sequence[int],
+        x_label: str,
+        y_label: str,
+        y_ticks: Sequence[int],
+        x_format: Callable[[int], str],
     ) -> None:
         """Set the range, ticks, labels, and gridlines of the axes. The x axis spans the given values."""
+        x_ticks: list[int] = sorted(
+            {
+                round(tick)
+                for tick in MaxNLocator(nbins=8, integer=True).tick_values(
+                    min(x), max(x)
+                )
+                if min(x) <= round(tick) <= max(x)
+            }
+        )
         x_padding: float = max((max(x) - min(x)) * AXIS_PADDING / 2, 0.5)
         y_padding: float = max((max(y_ticks) - min(y_ticks)) * AXIS_PADDING, 0.5)
 
         axes.set_xlim(min(x) - x_padding, max(x) + x_padding)
         axes.set_ylim(min(y_ticks) - y_padding, max(y_ticks) + y_padding)
-        axes.xaxis.set_major_locator(MaxNLocator(nbins=8, integer=True, min_n_ticks=1))
-        axes.xaxis.set_major_formatter("{x:.0f}")
+        axes.set_xticks(x_ticks, [x_format(tick) for tick in x_ticks])
         axes.set_yticks(Charts._space_ticks(y_ticks))
         axes.yaxis.set_major_formatter("{x:,.0f}")
         axes.set_xlabel(x_label, fontsize=FONT_SIZE)

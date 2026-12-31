@@ -26,6 +26,11 @@ def format_day(day: date) -> str:
     return f"{day:%b} {day.day}, {day.year}"
 
 
+def format_day_short(day: date) -> str:
+    """Format a date without its year, as "Oct 1"."""
+    return f"{day:%b} {day.day}"
+
+
 def noon(day: date) -> datetime:
     """Return noon of the given day in the configured time zone.
 
