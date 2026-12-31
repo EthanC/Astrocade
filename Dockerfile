@@ -14,6 +14,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 FROM python:3.15-alpine AS runtime
 
 ENV DATABASE_PATH=/astrocade/astrocade.db \
+    MPLCONFIGDIR=/tmp/matplotlib \
     PATH="/opt/venv/bin:$PATH" \
     PGID=1000 \
     PUID=1000 \

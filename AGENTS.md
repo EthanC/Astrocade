@@ -35,6 +35,7 @@ core/
   hooks.py            Lifecycle/command hooks (Hooks) and the 1-minute presence task (Tasks)
   seasons.py          Season dataclass and date helpers; seasons are pure calendar math
   templates.py        Discord Components V2 message builders and TemplateType accent colors
+  charts.py           Reusable matplotlib line charts, rendered to PNG bytes (Charts, ChartSeries)
   ocr.py              Engine-free glyph matching that reads "Wordle No. N" from results images
 extensions/
   admin.py            /export (Administrator only)
@@ -74,6 +75,7 @@ Gitignored runtime files in the repo root: `.env` (real secrets; never print or 
 - **Manual results** (`/wordle manual`, application owner or team members only) create or update one player's result for one puzzle through the same authoritative `add_result` path. Nothing marks a result as manual, so a later share message with different attempts still overwrites it.
 - **Puzzle metadata** comes from `https://www.nytimes.com/svc/wordle/v2/{YYYY-MM-DD}.json` (`days_since_launch`, `print_date`, `solution`). Puzzle ID = days since `WORDLE_EPOCH` (2021-06-19). Definitions come from Merriam-Webster when `DICTIONARY_API_KEY` is set.
 - **Seasons** (`core/seasons.py`) are derived from `WORDLE_SEASONS_PER_YEAR`; nothing is stored per season. `Season | None` is the convention everywhere: `None` means All-Time. Season command options default to the current season; the value `"all"` selects All-Time. Season-specific command output (`stats`, `history`, `leaderboard`, `missing`) is built by a `WordleOps.get_*_message` builder and wrapped by `WordleOps.with_season_pages`, which adds previous/next season buttons whose custom IDs (`SEASON_PAGE_PREFIX:command:season:options…`) carry the command's options; `event_wordle_season_page` rebuilds the page and edits the message in place. A new season-specific command needs a builder, a `with_season_pages` call, and a `case` in that listener.
+- **Charts** (`core/charts.py`) know nothing about Wordle or Discord: `Charts.line` takes any number of `ChartSeries` and returns a transparent PNG, adding a legend when there is more than one. Use matplotlib's `Figure` there, never `pyplot`, and render under `RENDER_LOCK`, because matplotlib is not thread-safe. Text is light with a dark shadow so it reads in both Discord themes. `WordleOps.get_stats_message` adds a chart of points per puzzle, with the player's avatar on their latest result; `WordleOps.get_points_history` already accepts several players. Season page edits pass `attachments=None` so a page without images removes the ones the previous page uploaded.
 - **Presence** (`Tasks.presence`) refreshes the bot status every minute from DB counts. It imports `WordleOps` inside the function to avoid a circular import; keep it that way.
 
 ## Domain encodings
@@ -89,13 +91,13 @@ Gitignored runtime files in the repo root: `.env` (real secrets; never print or 
 
 **Typing** — Annotate nearly every local (`engine: AsyncEngine = ...`), module constants as `Final[...]`, methods with `self: Self`. Use `X | None`, never `Optional`. Prefer `NamedTuple` or a frozen `dataclass` for plain records.
 
-**Structure** — Group related functions as `@staticmethod`s on a namespace class (`WordleOps`, `Database`, `Hooks`, `Templates`, `OCR`) rather than free functions or instances. Private helpers take a leading underscore. Constants, enums, regexes, and environment reads live in `core/consts.py`, not next to their use.
+**Structure** — Group related functions as `@staticmethod`s on a namespace class (`WordleOps`, `Database`, `Hooks`, `Templates`, `OCR`, `Charts`) rather than free functions or instances. Private helpers take a leading underscore. Constants, enums, regexes, and environment reads live in `core/consts.py`, not next to their use.
 
 **Logging** — loguru only, f-strings. Levels as used here: `trace` dumps objects (`f"{statement=}"`), `debug` narrates control flow and skipped inputs, `info` for lifecycle, `success` for created/added records, `warning` for suspicious data that was still handled, `error` for failures; attach exceptions with `logger.opt(exception=e)`. Leave a blank line after a log block before `return` / `continue` / `break`.
 
 **Discord output** — Always Components V2: `Templates.generic(...)` / `Templates.generic_thumb(..., WORDLE_ICON)` or the hikari `*ComponentBuilder`s, sent with `ctx.respond(component=...)`. Format text with Clyde's helpers (`clyde.markdown.Markdown`, `clyde.timestamp.Timestamp`) rather than literal markdown: `header_2`/`header_3` headings, `subtext` for captions, `spoiler` for solutions, `bold` numbers formatted with `:,`, `user_mention` for players. Pass dates to `Timestamp` through `noon()` from `core/seasons.py`. `TemplateType` sets the accent color: `SUCCESS` for data, `INFO` for empty results, `ERROR` for user mistakes.
 
-**Commands** — Decorator stack, top to bottom: `@group.include` (or `@plugin.include`), `@arc.with_hook(arc.has_permissions(Permissions.ADMINISTRATOR))` when admin-only or `@arc.with_hook(arc.owner_only)` when owner-only, `@arc.with_hook(Hooks.command_use)`, then `@arc.slash_subcommand("name", "Description.")`. Options are `Option[T, XParams("Description.", ...)]` with defaults in the signature; reuse `SeasonOption` for a season argument. Handlers are named `command_<group>_<name>` (`command_<name>` when ungrouped). The `/wordle` group has `autodefer=AutodeferMode.ON` because every command hits the DB. Blocking work (PIL, `sqlite3`) goes through `asyncio.to_thread`; HTTP goes through `niquests.aget`.
+**Commands** — Decorator stack, top to bottom: `@group.include` (or `@plugin.include`), `@arc.with_hook(arc.has_permissions(Permissions.ADMINISTRATOR))` when admin-only or `@arc.with_hook(arc.owner_only)` when owner-only, `@arc.with_hook(Hooks.command_use)`, then `@arc.slash_subcommand("name", "Description.")`. Options are `Option[T, XParams("Description.", ...)]` with defaults in the signature; reuse `SeasonOption` for a season argument. Handlers are named `command_<group>_<name>` (`command_<name>` when ungrouped). The `/wordle` group has `autodefer=AutodeferMode.ON` because every command hits the DB. Blocking work (PIL, matplotlib, `sqlite3`) goes through `asyncio.to_thread`; HTTP goes through `niquests.aget`.
 
 **Errors** — Raise a specific exception (e.g. `InvalidSeasonError`) and translate it to a user-facing message in the plugin's `@plugin.set_error_handler`, falling back to `Hooks.command_error` for everything else. Don't wrap command bodies in broad `try/except` just to respond.
 
@@ -105,7 +107,7 @@ Gitignored runtime files in the repo root: `.env` (real secrets; never print or 
 - **Table or column**: schema is created by `create_all` at startup and there are no migrations. New tables appear on existing databases; new columns on existing tables do **not**. When adding a table, also add it to `REQUIRED_TABLES` in `docker/healthcheck.py` and, if it holds Wordle data, to the `queries` in `WordleOps._read_database` so exported databases round-trip through `/wordle import`.
 - **Extension**: new module in `extensions/`; `extensions/admin.py` is the minimal template. Register a `@plugin.set_error_handler` that delegates to `Hooks.command_error`.
 - **Runtime asset**: add the file to the `COPY ... ./assets/` line in the Dockerfile; only listed assets ship.
-- **Dependency**: `uv add <pkg>` (or `uv add --dev <pkg>`); commit `pyproject.toml` and `uv.lock` together. Docker installs with `--frozen`.
+- **Dependency**: `uv add <pkg>` (or `uv add --dev <pkg>`); commit `pyproject.toml` and `uv.lock` together. Docker installs with `--frozen` on Alpine, so check that compiled packages publish musllinux wheels (matplotlib has them for x86_64 only, which is what CI builds).
 
 ## Git & CI
 

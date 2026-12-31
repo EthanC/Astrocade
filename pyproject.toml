@@ -11,6 +11,7 @@ dependencies = [
     "hikari-arc>=2.3.2",
     "loguru>=0.8.0",
     "loguru-discord>=2.2.2",
+    "matplotlib>=3.11.2",
     "niquests>=3.21.6",
     "pillow>=13.0.0",
     "sqlalchemy[asyncio]>=2.1.10",

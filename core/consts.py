@@ -69,6 +69,8 @@ class Colors(StrEnum):
     RED = "#DA3E44"
     GREEN = "#6AAA64"
     BLACK = "#151515"
+    GRAY = "#808080"
+    WHITE = "#FBFBFB"
 
 
 class Direction(StrEnum):

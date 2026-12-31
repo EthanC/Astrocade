@@ -28,11 +28,13 @@ from arc import (
 from clyde.markdown import Markdown
 from clyde.timestamp import Timestamp
 from hikari import (
+    URL,
     Activity,
     ActivityType,
     Attachment,
     BadRequestError,
     ButtonStyle,
+    Bytes,
     CommandChoice,
     CommandInteractionMetadata,
     ComponentInteraction,
@@ -74,6 +76,7 @@ from sqlalchemy.orm import Mapped
 from sqlmodel import col, func
 from sqlmodel.sql.expression import Select
 
+from core.charts import Charts, ChartSeries
 from core.consts import (
     ASTROCADE_LOGO,
     DICTIONARY_API_KEY,
@@ -96,6 +99,7 @@ from core.consts import (
     WORDLE_ICON,
     WORDLE_NAME_LOOKBACK,
     WORDLE_SHARE_REACTION,
+    Colors,
     Direction,
     WordleLeaderboardType,
     WordlePoints,
@@ -914,7 +918,8 @@ async def event_wordle_season_page(event: ComponentInteractionCreateEvent) -> No
     await interaction.edit_initial_response(
         components=await WordleOps.with_season_pages(
             plugin.client, container, command, season, *args
-        )
+        ),
+        attachments=None,  # Remove images the previous page uploaded
     )
 
 
@@ -1586,6 +1591,57 @@ class WordleOps:
             return WordleStats._make(row) if row else None
 
     @staticmethod
+    async def get_points_history(
+        client: GatewayClient, player_ids: Sequence[int], season: Season | None
+    ) -> dict[int, list[tuple[int, int]]]:
+        """Get the puzzle ID and points of the given Players' results in the given season, oldest first. None is All-Time."""
+        engine: AsyncEngine = client.get_type_dependency(AsyncEngine)
+        history: dict[int, list[tuple[int, int]]] = {id: [] for id in player_ids}
+
+        async with AsyncSession(engine) as session:
+            statement: Select[int, int, int] = (
+                select(
+                    col(WordleResult.player_id),
+                    col(WordleResult.puzzle_id),
+                    col(WordleResult.attempts),
+                )
+                .join(WordlePuzzle, col(WordlePuzzle.id) == col(WordleResult.puzzle_id))
+                .where(col(WordleResult.player_id).in_(player_ids))
+                .where(WordleOps._season_filter(season))
+                .order_by(col(WordleResult.puzzle_id))
+            )
+
+            logger.debug(
+                f"Find {season_label(season)} points history for {len(player_ids):,} players"
+            )
+            logger.trace(f"{statement=}\n{engine=}\n{session=}")
+
+            for player_id, puzzle_id, attempts in await session.exec(statement):
+                history[player_id].append(
+                    (puzzle_id, await WordleOps.get_points(attempts))
+                )
+
+        return history
+
+    @staticmethod
+    async def get_avatar(client: GatewayClient, player_id: int) -> bytes | None:
+        """Download the avatar of the given Player as a PNG, or None if it is unavailable."""
+        try:
+            user: User = await client.rest.fetch_user(player_id)
+            avatar: URL = (
+                user.make_avatar_url(file_format="PNG", size=128)
+                or user.default_avatar_url
+            )
+
+            return await avatar.read()
+        except Exception as e:
+            logger.opt(exception=e).warning(
+                f"Failed to download avatar of player {player_id}"
+            )
+
+            return None
+
+    @staticmethod
     async def get_leaderboard(
         client: GatewayClient,
         category: WordleLeaderboardType,
@@ -1715,8 +1771,33 @@ class WordleOps:
             ),
         ]
 
+        history: dict[int, list[tuple[int, int]]] = await WordleOps.get_points_history(
+            client, [player_id], season
+        )
+        chart: bytes = await to_thread(
+            Charts.line,
+            [
+                ChartSeries(
+                    label=str(player_id),
+                    points=history[player_id],
+                    color=Colors.GREEN,
+                    marker=await WordleOps.get_avatar(client, player_id),
+                )
+            ],
+            "Puzzle",
+            "Points",
+            list(WordlePoints),
+        )
+
         return Templates.generic_thumb(
             TemplateType.SUCCESS, "\n".join(stats), WORDLE_ICON
+        ).add_media_gallery(
+            [
+                MediaGalleryItemBuilder(
+                    media=Bytes(chart, "wordle_points.png"),
+                    description=f"Line graph of {season_label(season)} points per Wordle puzzle.",
+                )
+            ]
         )
 
     @staticmethod
