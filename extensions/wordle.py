@@ -1624,6 +1624,25 @@ class WordleOps:
         return history
 
     @staticmethod
+    def get_points_ticks(history: dict[int, list[tuple[int, int]]]) -> list[int]:
+        """Get the point values to show on a chart of the given points history.
+
+        Aces and fails are far from the other values, so they are left out unless a Player has one.
+        """
+        scores: set[int] = {
+            points for results in history.values() for _, points in results
+        }
+        ticks: set[int] = {
+            WordlePoints.ATTEMPTS_2,
+            WordlePoints.ATTEMPTS_3,
+            WordlePoints.ATTEMPTS_4,
+            WordlePoints.ATTEMPTS_5,
+            WordlePoints.ATTEMPTS_6,
+        }
+
+        return sorted(ticks | (scores & {WordlePoints.ATTEMPTS_1, WordlePoints.FAIL}))
+
+    @staticmethod
     async def get_chart_series(
         client: GatewayClient,
         player_id: int,
@@ -1792,7 +1811,7 @@ class WordleOps:
             ],
             "Puzzle",
             "Points",
-            list(WordlePoints),
+            WordleOps.get_points_ticks(history),
         )
 
         return Templates.generic_thumb(
