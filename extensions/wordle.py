@@ -1792,12 +1792,7 @@ class WordleOps:
         return Templates.generic_thumb(
             TemplateType.SUCCESS, "\n".join(stats), WORDLE_ICON
         ).add_media_gallery(
-            [
-                MediaGalleryItemBuilder(
-                    media=Bytes(chart, "wordle_points.png"),
-                    description=f"Line graph of {season_label(season)} points per Wordle puzzle.",
-                )
-            ]
+            [MediaGalleryItemBuilder(media=Bytes(chart, "wordle_points.png"))]
         )
 
     @staticmethod
