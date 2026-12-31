@@ -3,29 +3,37 @@
 from dataclasses import dataclass
 from io import BytesIO
 from threading import Lock
-from typing import Final, Sequence
+from typing import Final, Self, Sequence
+from unicodedata import normalize
 
 import numpy as np
 from loguru import logger
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+from matplotlib.font_manager import FontProperties, findfont, get_font
+from matplotlib.image import BboxImage
 from matplotlib.legend import Legend
+from matplotlib.legend_handler import HandlerLine2D
 from matplotlib.lines import Line2D
-from matplotlib.offsetbox import AnnotationBbox, OffsetImage
 from matplotlib.patheffects import AbstractPathEffect, Normal, Stroke
 from matplotlib.ticker import MaxNLocator
+from matplotlib.transforms import Bbox, Transform, TransformedBbox
 from PIL import Image, ImageChops, ImageDraw
 
 from core.consts import Colors
 
-CHART_SIZE: Final[tuple[float, float]] = (5.5, 2.75)  # Inches
+CHART_SIZE: Final[tuple[float, float]] = (5.5, 3)  # Inches
 CHART_DPI: Final[int] = 200  # Twice the size Discord displays, for sharp scaling
 FONT_SIZE: Final[float] = 9
 LINE_WIDTH: Final[float] = 1.5
 MIN_LINE_WIDTH: Final[float] = 0.75
 DOT_SIZE: Final[float] = 4.5
 DENSE_SPAN: Final[int] = 100  # Range of x beyond which lines and dots shrink to fit
-MARKER_PIXELS: Final[int] = 72
+ICON_PIXELS: Final[int] = 48
+ICON_SIZE: Final[float] = ICON_PIXELS * 72 / CHART_DPI  # Points
+LEGEND_LINE_LENGTH: Final[float] = 16
+LEGEND_GAP: Final[float] = 6
 AXIS_PADDING: Final[float] = 0.08  # Fraction of the axis range left clear at each end
 MIN_TICK_GAP: Final[float] = 0.05  # Fraction of the axis range between tick labels
 TEXT_SHADOW: Final[list[AbstractPathEffect]] = [
@@ -46,7 +54,7 @@ class ChartSeries:
     """Represents a line of a chart."""
 
     label: str
-    """Display name of the series, shown when a chart has more than one."""
+    """Display name of the series, shown in the legend."""
 
     points: Sequence[tuple[int, int]]
     """Coordinates (x, y) of the series, ordered by x."""
@@ -54,8 +62,53 @@ class ChartSeries:
     color: str
     """Hex code of the line color."""
 
-    marker: bytes | None = None
-    """Image that marks the last point, cropped to a circle. None marks it with a dot."""
+    icon: bytes | None = None
+    """Image shown beside the label in the legend, cropped to a circle."""
+
+
+class IconHandler(HandlerLine2D):
+    """Draws the legend sample of a series: its line, then its icon."""
+
+    def __init__(self: Self, icon: np.ndarray) -> None:
+        """Initialize the handler with the pixels of the icon."""
+        super().__init__()
+
+        self.icon: np.ndarray = icon
+
+    def create_artists(
+        self: Self,
+        legend: Legend,
+        orig_handle: Artist,
+        xdescent: float,
+        ydescent: float,
+        width: float,
+        height: float,
+        fontsize: float,
+        trans: Transform,
+    ) -> Sequence[Artist]:
+        """Return the line and icon that fit the given legend sample area."""
+        bounds: Bbox = Bbox.from_bounds(
+            width - xdescent - ICON_SIZE,
+            (height - ydescent - ICON_SIZE) / 2,
+            ICON_SIZE,
+            ICON_SIZE,
+        )
+        image: BboxImage = BboxImage(TransformedBbox(bounds, trans))
+        image.set_data(self.icon)
+
+        return [
+            *super().create_artists(
+                legend,
+                orig_handle,
+                xdescent,
+                ydescent,
+                width - ICON_SIZE - LEGEND_GAP,
+                height,
+                fontsize,
+                trans,
+            ),
+            image,
+        ]
 
 
 class Charts:
@@ -86,20 +139,7 @@ class Charts:
 
             Charts._style_axes(axes, x, x_label, y_label, y_ticks)
 
-            if len(series) > 1:
-                legend: Legend = figure.legend(
-                    lines,
-                    [entry.label for entry in series],
-                    loc="outside upper center",
-                    ncols=4,
-                    frameon=False,
-                    fontsize=FONT_SIZE,
-                    labelcolor=Colors.WHITE,
-                )
-
-                for text in legend.get_texts():
-                    text.set_path_effects(TEXT_SHADOW)
-                    text.set_parse_math(False)  # Labels may contain dollar signs
+            Charts._add_legend(figure, series, lines)
 
             buffer: BytesIO = BytesIO()
             figure.savefig(buffer, format="png", transparent=True)
@@ -112,11 +152,21 @@ class Charts:
         return image
 
     @staticmethod
+    def drawable(text: str) -> str:
+        """Return the text without the characters missing from the chart font, such as emoji."""
+        glyphs: set[int] = set(get_font(findfont(FontProperties())).get_charmap())
+
+        # Reduces stylized letters, e.g. fullwidth or cursive, to ones the font has
+        text = "".join(char for char in normalize("NFKC", text) if ord(char) in glyphs)
+
+        return " ".join(text.split())
+
+    @staticmethod
     def _draw_series(axes: Axes, series: ChartSeries, scale: float) -> Line2D:
-        """Draw a series at the given scale, marking its last point with its marker image if it has one."""
+        """Draw a series at the given scale, marking each point with a dot."""
         x, y = zip(*series.points)
-        dots: range = range(len(x) - 1 if series.marker else len(x))
-        line: Line2D = axes.plot(
+
+        return axes.plot(
             x,
             y,
             color=series.color,
@@ -126,19 +176,35 @@ class Charts:
             marker="o",
             markersize=DOT_SIZE * scale,
             markeredgewidth=0,
-            markevery=list(dots),
         )[0]
 
-        if series.marker:
-            image: OffsetImage = OffsetImage(
-                Charts._crop_circle(series.marker),
-                zoom=72 / CHART_DPI,  # One image pixel per chart pixel
-            )
-            axes.add_artist(
-                AnnotationBbox(image, series.points[-1], frameon=False, pad=0, zorder=3)
-            )
+    @staticmethod
+    def _add_legend(
+        figure: Figure, series: Sequence[ChartSeries], lines: Sequence[Line2D]
+    ) -> None:
+        """Add a legend of each series' line, icon, and label above the axes."""
+        icons: dict[Line2D, IconHandler] = {
+            line: IconHandler(Charts._crop_circle(entry.icon))
+            for line, entry in zip(lines, series)
+            if entry.icon
+        }
+        length: float = LEGEND_LINE_LENGTH + (LEGEND_GAP + ICON_SIZE if icons else 0)
+        legend: Legend = figure.legend(
+            lines,
+            [entry.label for entry in series],
+            handler_map=icons,
+            loc="outside upper center",
+            ncols=4,
+            frameon=False,
+            fontsize=FONT_SIZE,
+            labelcolor=Colors.WHITE,
+            handlelength=length / FONT_SIZE,
+            handletextpad=LEGEND_GAP / FONT_SIZE,
+        )
 
-        return line
+        for text in legend.get_texts():
+            text.set_path_effects(TEXT_SHADOW)
+            text.set_parse_math(False)  # Labels may contain dollar signs
 
     @staticmethod
     def _style_axes(
@@ -190,8 +256,8 @@ class Charts:
 
     @staticmethod
     def _crop_circle(data: bytes) -> np.ndarray:
-        """Scale an image to the marker size and crop it to a circle."""
-        size: tuple[int, int] = (MARKER_PIXELS, MARKER_PIXELS)
+        """Scale an image to the icon size and crop it to a circle."""
+        size: tuple[int, int] = (ICON_PIXELS, ICON_PIXELS)
 
         with Image.open(BytesIO(data)) as source:
             image: Image.Image = source.convert("RGBA").resize(
@@ -199,7 +265,7 @@ class Charts:
             )
 
         # Drawn at 4x and scaled down, as Pillow doesn't smooth the edges of shapes
-        mask: Image.Image = Image.new("L", (MARKER_PIXELS * 4, MARKER_PIXELS * 4))
+        mask: Image.Image = Image.new("L", (ICON_PIXELS * 4, ICON_PIXELS * 4))
         ImageDraw.Draw(mask).ellipse(
             (0, 0, *(side - 1 for side in mask.size)), fill=255
         )

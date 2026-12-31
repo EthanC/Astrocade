@@ -1624,22 +1624,31 @@ class WordleOps:
         return history
 
     @staticmethod
-    async def get_avatar(client: GatewayClient, player_id: int) -> bytes | None:
-        """Download the avatar of the given Player as a PNG, or None if it is unavailable."""
+    async def get_chart_series(
+        client: GatewayClient,
+        player_id: int,
+        points: Sequence[tuple[int, int]],
+        color: str,
+    ) -> ChartSeries:
+        """Get the chart series of the given Player's points, with their display name and avatar if available."""
+        label: str = str(player_id)
+        icon: bytes | None = None
+
         try:
             user: User = await client.rest.fetch_user(player_id)
+            label = Charts.drawable(user.display_name or "") or user.username
+
             avatar: URL = (
                 user.make_avatar_url(file_format="PNG", size=128)
                 or user.default_avatar_url
             )
-
-            return await avatar.read()
+            icon = await avatar.read()
         except Exception as e:
             logger.opt(exception=e).warning(
-                f"Failed to download avatar of player {player_id}"
+                f"Failed to fetch display name or avatar of player {player_id}"
             )
 
-            return None
+        return ChartSeries(label=label, points=points, color=color, icon=icon)
 
     @staticmethod
     async def get_leaderboard(
@@ -1777,11 +1786,8 @@ class WordleOps:
         chart: bytes = await to_thread(
             Charts.line,
             [
-                ChartSeries(
-                    label=str(player_id),
-                    points=history[player_id],
-                    color=Colors.GREEN,
-                    marker=await WordleOps.get_avatar(client, player_id),
+                await WordleOps.get_chart_series(
+                    client, player_id, history[player_id], Colors.GREEN
                 )
             ],
             "Puzzle",
